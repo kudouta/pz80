@@ -9,7 +9,7 @@ from pz80._vectors import parse_entry
 _Z80_PREFIXES = frozenset([0xDD, 0xFD, 0xED, 0xCB])
 
 # `label_names` に使える名前。`\w` だけでは足りない —— `.` は pz80 のラベルとして
-# 合法で（構造体レイアウトの `TASK.pos` が依存している）、`StrA.D.1980` のような
+# 合法で（構造体レイアウトの `TASK.pos` が依存している）、`Msg.Title.01` のような
 # 名前を実際に書きたくなる。逆にトークナイザの区切り文字（`,` `(` `)` など）を
 # 含む名前は 1 トークンに収まらず、出力が再アセンブルできなくなる。
 _LABEL_NAME_CHARS = r"[\w.]+"
