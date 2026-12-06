@@ -37,10 +37,12 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        # setup-uv は v8 から v10 のような大きい版だけのタグを出さなくなったので、
+        # 版を全部書く（2026-12-06 に v5 から上げた）
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv sync --dev
