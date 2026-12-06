@@ -14,7 +14,7 @@ A Z80 assembler and disassembler. One tool takes you from disassembling a ROM an
 
 ## About this repository
 
-This repository is a **snapshot** of the public part of the author's working repository, with one commit per release. It does not include the development history, the tests, or the development documents. Each release has a tag such as `v0.4.64`.
+This repository is a **snapshot** of the public part of the author's working repository, with one commit per release. It does not include the development history or the development documents. The tests (`tests/`) include only those that do not need real ROMs; more of them will be added in stages. Each release has a tag such as `v0.4.64`.
 
 **No support is provided.** Issues are open, but a reply or a fix is not guaranteed. This is one person's tool, made available in a usable form. Use and modify it freely under the MIT License. If you need something fixed, fork it.
 

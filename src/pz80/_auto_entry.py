@@ -25,7 +25,7 @@ from pz80.walk import build_addr_map, classify_instruction, sweep_from, trace
 # `L_1240@MSG_TABLE` の両方を受ける。捕捉群は 1 つだけなので、どちらの綴りでも
 # 同じ group 番号で 4 桁が取れる（呼び出し側の group 番号を変えずに済む）。
 # 名前部分は `[\w.]+`。`.` は pz80 のラベルとして合法で、`Msg.Title.01` のような
-# 名前が実際に書かれる（`\w` だけだとドットで切れて住所の取りこぼしが起きる）。
+# 名前が実際に書かれる（`\w` だけだとドットで切れてアドレスの取りこぼしが起きる）。
 ADDR16 = r"(?:0x|L_)([0-9A-Fa-f]{4})(?:@[\w.]+)?"
 
 RE_LD_RR_IMM = re.compile(rf"^LD\s+(hl|ix|iy|de|bc),\s*{ADDR16}$", re.I)

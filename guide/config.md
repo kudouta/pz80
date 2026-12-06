@@ -271,19 +271,19 @@ RAM・I/O のように**逆アセンブル範囲の外**にあるアドレスに
 
 ```python
 equ = {
-    0x8000: "MirrorRam",
+    0x8000: "ScratchRam",
     0xE000: {"r": "KeyIn", "w": "IntEnable"},   # 読みと書きで役割が違う
     0xE001: {"w": "SndVolume"},                 # 書き専用
 }
 ```
 
 ```asm
-MirrorRam: EQU 0x8000
-KeyIn:     EQU 0xE000
-IntEnable: EQU 0xE000
+ScratchRam: EQU 0x8000
+KeyIn:      EQU 0xE000
+IntEnable:  EQU 0xE000
 
     org 0x0000
-    LD  hl, MirrorRam        ; 裸の名前（L_8000@ は付かない）
+    LD  hl, ScratchRam       ; 裸の名前（L_8000@ は付かない）
     LD  a, (KeyIn)           ; 読みなので KeyIn
     LD  (IntEnable), a       ; 書きなので IntEnable
 ```

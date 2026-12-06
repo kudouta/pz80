@@ -1,0 +1,49 @@
+name: CI
+
+# 公開しているテストを実行する。このリポジトリは、作業用のリポジトリから公開する範囲
+# だけを収めたスナップショットで、テストもその一部だけを入れている。CI が成功すれば、
+# 公開したテストが、公開する範囲のファイルだけで実行できることを確かめられる。
+# このファイルは公開リポジトリにだけ置き、スナップショットを作るときにも上書きしない。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # テストの docstring に日本語を含むため、Windows ランナーでの出力の文字コードを UTF-8 に指定する
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `pyproject.toml` の classifiers にある Python 3.10〜3.13 と、Windows の Python 3.13 で実行する
+        include:
+          - { os: ubuntu-latest, python-version: "3.10" }
+          - { os: ubuntu-latest, python-version: "3.11" }
+          - { os: ubuntu-latest, python-version: "3.12" }
+          - { os: ubuntu-latest, python-version: "3.13" }
+          - { os: windows-latest, python-version: "3.13" }
+
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Run tests
+        run: uv run pytest

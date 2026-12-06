@@ -19,7 +19,7 @@
 C:\>pz80
 usage: pz80 [-h] {disasm,walk,asm} ...
 
-Z80 assembler & disassembler v0.4.73
+Z80 assembler & disassembler v0.5.0
 
 positional arguments:
   {disasm,walk,asm}
