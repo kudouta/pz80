@@ -299,22 +299,20 @@ class Asm:
                           Pass 2でアドレス解決が必要なバイト位置の情報
         """
         current_offset = 0
-        last_base = None
+        org_positions = self.preprocessor.org_positions()
 
         # 未定義シンボルの判定に使う。表は pass0 の時点で全シンボルを
         # 持っているので、Pass 1 用にセットを作り直す必要はない。
         self.encoder.defined_labels = self.symbols
 
-        for item in asm:
-            # ベースアドレスが変わった場合 (ORGなど)
-            if item["base"] != last_base:
+        for position, item in enumerate(asm):
+            # base の変化では判定しない。直前と同じアドレスの ORG を見落とすため。
+            if position in org_positions:
                 current_offset = 0
-                last_base = item["base"]
 
             # asm行
             if item.get("asm") is not None:
-                # $ が正しく解決できるよう全ディレクティブ/命令の処理前に base/offset を確定
-                item["base"] = last_base
+                # $ が正しく解決できるよう全ディレクティブ/命令の処理前に offset を確定
                 item["offset"] = current_offset
 
                 # END 疑似命令: 以降の行を無視してアセンブル終了
@@ -327,7 +325,7 @@ class Asm:
             # label行
             elif item.get("label") is not None:
                 # アドレス確定してシンボル表へ書き戻す
-                self.symbols.set_address(item["label"], last_base + current_offset)
+                self.symbols.set_address(item["label"], item["base"] + current_offset)
                 # ラベルのオフセット更新
                 item.update({"offset": current_offset})
 

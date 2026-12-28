@@ -445,6 +445,22 @@ class TestCommandDisasm(unittest.TestCase):
             command_disasm(args)
         self.assertIn("HALT", out.getvalue())
 
+    def test_64kb_rom_is_disassembled(self):
+        """64KB ちょうどの ROM も逆アセンブルする（以前は何も出なかった）"""
+        self._write_bin(bytes(0xFFFF) + b"\x76")
+        self._write_cfg("")
+        args = Namespace(
+            input=[self.bin_path],
+            config=self.cfg_path,
+            start=0xFFF0,
+            nodump=True,
+            output=None,
+        )
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            command_disasm(args)
+        self.assertIn("HALT", out.getvalue())
+
     def test_config_start_outside_the_rom_is_an_error(self):
         """設定ファイルの `start` も同じく検査する"""
         self._write_bin(b"\x00\x76")

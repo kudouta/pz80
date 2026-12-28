@@ -204,6 +204,26 @@ class Preprocessor:
             )
         )
 
+    def org_positions(self):
+        """`ORG` の直後に来る行の、構造化リストでの位置を返します。
+
+        Pass 1 は、この位置で `ORG` のアドレスから数え直します。行の `base` が
+        変わったかどうかでは判定できません。次の 2 つ目の `ORG` は、直前と
+        同じアドレスなので `base` が変わらないためです。
+
+            org 0x0100
+            nop
+            org 0x0100      ; ここで 0x0100 へ戻る
+            HERE: nop       ; HERE は 0x0100
+
+        この例の構造化リストは `nop` / `HERE` / `nop` の 3 行で、戻り値は
+        `{0, 1}` になります。
+
+        Returns:
+            set[int]: 構造化リストの添字の集合。
+        """
+        return {position for position, row in self.consumed if row["kind"] == "org"}
+
     @staticmethod
     def _row(entry, base, **fields):
         """構造化リストの 1 行を作ります。

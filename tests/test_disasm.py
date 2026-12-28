@@ -642,12 +642,12 @@ def test_raw_operand_also_suppresses_equ():
 # 「アドレスではない値」には注釈できない。出力へ手で書き足しても作り直すと消える。
 
 # 0x0000 3E 05     LD a, 0x05
-# 0x0002 CD 08 00  CALL 0x0008
+# 0x0002 CD 09 00  CALL 0x0009
 # 0x0005 C9        RET
-# 0x0006 02 40     データ（db 2 バイト）
-# 0x0008 C9        RET
-_CMT_ROM = bytes([0x3E, 0x05, 0xCD, 0x08, 0x00, 0xC9, 0x02, 0x40, 0xC9])
-_CMT_DATA = [[0x0006, 0x0007]]
+# 0x0006 02 40 03  データ（db 3 バイト）
+# 0x0009 C9        RET
+_CMT_ROM = bytes([0x3E, 0x05, 0xCD, 0x09, 0x00, 0xC9, 0x02, 0x40, 0x03, 0xC9])
+_CMT_DATA = [[0x0006, 0x0008]]
 
 
 def test_comment_string_goes_to_the_end_of_the_line():
@@ -663,12 +663,12 @@ def test_comment_block_goes_before_the_label():
     """
     lines = disassemble(
         _CMT_ROM,
-        label_names={0x0008: "PlayMusic"},
-        comments={0x0008: {"block": "曲を鳴らす処理\n毎フレーム呼ぶ"}},
+        label_names={0x0009: "PlayMusic"},
+        comments={0x0009: {"block": "曲を鳴らす処理\n毎フレーム呼ぶ"}},
     )
     i = lines.index("; 曲を鳴らす処理")
     assert lines[i + 1] == "; 毎フレーム呼ぶ"
-    assert lines[i + 2] == "L_0008@PlayMusic:"
+    assert lines[i + 2] == "L_0009@PlayMusic:"
 
 
 def test_comment_line_and_block_together():
@@ -693,12 +693,12 @@ def test_comment_output_is_reassemblable():
 
     lines = disassemble(
         _CMT_ROM,
-        label_names={0x0008: "PlayMusic"},
+        label_names={0x0009: "PlayMusic"},
         data_regions=_CMT_DATA,
         comments={
             0x0000: "曲 5",
             0x0006: {"line": "テンポ", "block": "MusicTbl"},
-            0x0008: {"block": "曲を鳴らす処理"},
+            0x0009: {"block": "曲を鳴らす処理"},
         },
     )
     assert to_bytes(Asm().assemble_lines(lines)) == _CMT_ROM
@@ -1379,9 +1379,9 @@ class TestM1Handler:
 # できる。イメージ上は 0x00 なので、指定しないと nop の列として出る。walk は
 # 同じ隙間を最初から除外していたため、同じ config で両者の見え方が違っていた。
 
-# 0x0000-0x0003 と 0x0008-0x000B に実体、0x0004-0x0007 が隙間
-GAPPED = bytes([0xC3, 0x08, 0x00, 0x76, 0, 0, 0, 0, 0x3E, 0x30, 0xC9, 0x00])
-GAPS = [[0x0000, 0x0003], [0x0008, 0x000B]]
+# 0x0000-0x0003 と 0x0010-0x0013 に実体、0x0004-0x000F（12 バイト）が隙間
+GAPPED = bytes([0xC3, 0x10, 0x00, 0x76]) + bytes(12) + bytes([0x3E, 0x30, 0xC9, 0x00])
+GAPS = [[0x0000, 0x0003], [0x0010, 0x0013]]
 
 
 def test_valid_ranges_drops_the_gap():
@@ -1389,13 +1389,13 @@ def test_valid_ranges_drops_the_gap():
     d = Disasm()
     d.valid_ranges = GAPS
     addrs = {p["address"] for p in d.exec(0, list(GAPPED), len(GAPPED))}
-    assert addrs == {0x0000, 0x0003, 0x0008, 0x000A, 0x000B}
+    assert addrs == {0x0000, 0x0003, 0x0010, 0x0012, 0x0013}
 
 
 def test_without_valid_ranges_the_gap_is_disassembled():
     """指定しなければ従来どおり隙間も nop として読む（既定は変えていない）"""
     lines = disassemble(GAPPED)
-    assert sum(1 for line in lines if line.strip().lower() == "nop") == 5
+    assert sum(1 for line in lines if line.strip().lower() == "nop") == 13
 
 
 def test_valid_ranges_emits_an_org_per_segment():
@@ -1403,7 +1403,7 @@ def test_valid_ranges_emits_an_org_per_segment():
     lines = disassemble(GAPPED, valid_ranges=GAPS)
     assert [line for line in lines if line.startswith("org")] == [
         "org 0x0000",
-        "org 0x0008",
+        "org 0x0010",
     ]
 
 
@@ -1439,7 +1439,7 @@ def test_valid_ranges_does_not_decode_across_a_gap():
 def test_valid_ranges_merges_overlapping_and_adjacent():
     """重なりと隣接はまとめる（続きのファイルの境目で org を切らない）"""
     d = Disasm()
-    d.valid_ranges = [[0x0010, 0x001F], [0x0000, 0x0007], [0x0008, 0x000F]]
+    d.valid_ranges = [[0x0010, 0x001F], [0x0000, 0x0003], [0x0004, 0x000F]]
     assert d.valid_ranges == [[0x0000, 0x001F]]
 
 
@@ -1450,17 +1450,9 @@ def test_valid_ranges_none_restores_the_whole_image():
     d.valid_ranges = None
     assert d.valid_ranges is None
     addrs = {p["address"] for p in d.exec(0, list(GAPPED), len(GAPPED))}
-    assert addrs == {
-        0x0000,
-        0x0003,
-        0x0004,
-        0x0005,
-        0x0006,
-        0x0007,
-        0x0008,
-        0x000A,
-        0x000B,
-    }
+    # 隙間の 0x0004-0x000F は 0x00 なので、1 バイトずつ NOP として読む
+    gap = set(range(0x0004, 0x0010))
+    assert addrs == {0x0000, 0x0003} | gap | {0x0010, 0x0012, 0x0013}
 
 
 @pytest.mark.parametrize(
@@ -1498,8 +1490,34 @@ def test_labels_in_a_gap_are_rejected():
     d = Disasm()
     d.valid_ranges = GAPS
     d.label_names = {0x0005: "InTheGap"}
-    with pytest.raises(ValueError, match="0x0000-0x0003, 0x0008-0x000B"):
+    with pytest.raises(ValueError, match="0x0000-0x0003, 0x0010-0x0013"):
         d.exec(0, list(GAPPED), len(GAPPED))
+
+
+# --- アドレス空間の終わり (0xFFFF) まで届くイメージ -----------------------------
+
+
+@pytest.mark.parametrize("start", [0x0000, 0xF000, 0xFFFF])
+def test_image_reaching_the_last_address_round_trips(start):
+    """0xFFFF まで届くイメージも逆アセンブルでき、組み直すと元に戻る
+
+    以前は大きさの比較が 1 つずれていて、0xFFFF に届くと 1 行も出なかった。
+    """
+    from pz80 import to_bytes
+    from pz80.asm import Asm
+
+    # 最後の 1 バイトだけ HALT (0x76)、残りは NOP
+    data = bytes(0x10000 - start - 1) + b"\x76"
+    lines = disassemble(data, start_address=start)
+    assert lines[-1].strip() == "HALT"
+    assert to_bytes(Asm().assemble_lines(lines))[-len(data) :] == data
+
+
+def test_instruction_cut_off_at_the_last_address_becomes_db():
+    """0xFFFF で途切れた命令は、続きを読まずに db で出す"""
+    # 0xFFFE: C3 00 -> JP nn の 3 バイト目が無い
+    lines = disassemble(b"\xc3\x00", start_address=0xFFFE)
+    assert any("db 0xC3" in line for line in lines)
 
 
 # --- 行の無いアドレスを指す参照 ------------------------------------------------
@@ -1528,8 +1546,8 @@ def test_reference_outside_the_image_round_trips():
 
 def test_reference_into_a_gap_gets_an_equ():
     """隙間を指す参照にも EQU が付く"""
-    # 0x0000: JP 0x0005（0x0004-0x0007 は隙間）
-    data = bytes([0xC3, 0x05, 0x00, 0x76, 0, 0, 0, 0, 0x3E, 0x30, 0xC9, 0x00])
+    # 0x0000: JP 0x0005（0x0004-0x000F は隙間）
+    data = bytes([0xC3, 0x05, 0x00, 0x76]) + bytes(12) + bytes([0x3E, 0x30, 0xC9, 0x00])
     lines = disassemble(data, valid_ranges=GAPS)
     assert "L_0005: EQU 0x0005" in lines
 

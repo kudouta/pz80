@@ -1056,6 +1056,56 @@ def test_org_still_overrides_default_base(assembler):
     assert opcodes == [0xC3, 0x00, 0x01]  # jp 0x0100
 
 
+# --- 直前と同じアドレスの ORG ---
+
+
+def test_org_to_the_same_address_restarts_there(assembler):
+    """直前と同じアドレスの ORG でも、そのアドレスへ戻る。
+
+    以前はアドレスが変わったかどうかだけを見ていたので 2 つ目の ORG が効かず、
+    HERE が 0x0101 になっていた。
+    """
+    result = assembler.assemble_lines(
+        ["org 0x0100\n", "nop\n", "org 0x0100\n", "HERE: dw HERE\n"]
+    )
+    label = next(item for item in result if item.get("label") == "HERE")
+    assert label["base"] + label["offset"] == 0x0100
+    assert _opcodes(result) == [0x00, 0x00, 0x01]  # nop / dw 0x0100
+
+
+def test_org_zero_restarts_after_code_without_org(assembler):
+    """ORG の無い先頭（アドレス 0 から）の後に ORG 0 を書いても、0 へ戻る。"""
+    result = assembler.assemble_lines(["nop\n", "org 0\n", "HERE: nop\n"])
+    label = next(item for item in result if item.get("label") == "HERE")
+    assert label["base"] + label["offset"] == 0x0000
+
+
+def test_org_to_the_same_address_overwrites_the_bytes():
+    """戻った先に書いたバイトは、前に置いたバイトを上書きする。"""
+    assert assemble("org 0\ndb 1, 2\norg 0\ndb 3\n") == b"\x03\x02"
+
+
+def test_org_to_the_same_address_across_chunks(assembler):
+    """ORG が別のチャンクにあっても、同じアドレスへ戻る。"""
+    result = assembler.assemble_chunks(
+        [
+            ("first.asm", ["org 0x0100\n", "nop\n"]),
+            ("second.asm", ["org 0x0100\n", "HERE: nop\n"]),
+        ]
+    )
+    label = next(item for item in result if item.get("label") == "HERE")
+    assert label["base"] + label["offset"] == 0x0100
+
+
+def test_skipped_org_does_not_restart(assembler):
+    """条件が偽のブロックにある ORG では戻らない。"""
+    result = assembler.assemble_lines(
+        ["org 0x0100\n", "nop\n", "if 0\n", "org 0x0100\n", "endif\n", "HERE: nop\n"]
+    )
+    label = next(item for item in result if item.get("label") == "HERE")
+    assert label["base"] + label["offset"] == 0x0101
+
+
 # --- _pass0 の行種別判定 ---
 
 

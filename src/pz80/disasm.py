@@ -949,7 +949,8 @@ class Disasm:
         """
         maxword = 0xFFFF
 
-        if size + start > maxword:
+        # 比べるのは最後のバイトのアドレス。0xFFFF に置いたバイトまでは範囲内。
+        if start + size - 1 > maxword:
             return []
         if (start > maxword) or (start < 0):
             return []
