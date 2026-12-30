@@ -3,6 +3,8 @@
 import ast
 
 from pz80 import _evaluator
+from pz80._util import check_characters_fit_in_a_byte as _check_characters_fit_in_a_byte
+from pz80._util import check_fits_in_64k as _check_fits_in_64k
 from pz80._util import current_address as _current_address
 from pz80._util import format_location as _format_location
 
@@ -39,8 +41,8 @@ class DirectiveHandler:
                 例: [0x41, 0x42]
 
         Raises:
-            ValueError: 文字列リテラルとして読めない、式として読めない、または
-                値が 0〜255 に収まらない場合。
+            ValueError: 文字列リテラルとして読めない、1 バイトに収まらない文字が
+                ある、式として読めない、または値が -128〜255 に収まらない場合。
         """
         opcodes = []
         loc = _format_location(item["line"], item.get("file"))
@@ -50,18 +52,16 @@ class DirectiveHandler:
             if len(operand) == 1 and token[0] in ('"', "'"):
                 try:
                     decoded_string = ast.literal_eval(token)
-                    opcodes.extend(ord(c) for c in decoded_string)
                 except (ValueError, SyntaxError) as e:
                     raise ValueError(f"Invalid string literal on {loc}: {token}") from e
+                _check_characters_fit_in_a_byte(decoded_string, loc)
+                opcodes.extend(ord(c) for c in decoded_string)
             else:
                 value = self._eval_pass1_operand(
                     item, operand, f"Invalid operand for DB on {loc}: {token}"
                 )
-                if value is None or not (0 <= value <= 255):
-                    raise ValueError(
-                        f"DB value out of byte range (0-255) on {loc}: {value}"
-                    )
-                opcodes.append(value)
+                self._check_byte_range(value, "DB value", loc)
+                opcodes.append(value & 0xFF)
         return opcodes
 
     def process_db_pass2(self, p, address_map):
@@ -81,8 +81,8 @@ class DirectiveHandler:
                 例: {"LABEL": 0x0042}
 
         Raises:
-            ValueError: 文字列リテラルとして読めない場合。式の値の検査
-                （`_eval_pass2_operand()`）が出すエラーもそのまま届く。
+            ValueError: 文字列リテラルとして読めない、未解決のラベルや不正な式がある、
+                または値が -128〜255 に収まらない場合。
         """
         current_byte_offset = 0
         loc = _format_location(p["line"], p.get("file"))
@@ -105,9 +105,8 @@ class DirectiveHandler:
                 current_byte_offset += len(decoded_string)
                 i += 1
             else:
-                value, consumed = self._eval_pass2_operand(
-                    p, i, address_map, "DB", 255, "byte"
-                )
+                value, consumed = self._eval_pass2_operand(p, i, address_map, "DB")
+                self._check_byte_range(value, "DB value", loc)
                 p["opcode"][current_byte_offset] = value & 0xFF
                 current_byte_offset += 1
                 i += consumed
@@ -168,8 +167,13 @@ class DirectiveHandler:
                          例: {"line": 6, "asm": ["dw", "LABEL"], "base": 0x100, "offset": 4, "opcode": [0x00, 0x00]}
             address_map (dict): ラベルとアドレスの対応辞書。
                 例: {"LABEL": 0x0200, "SUB": 0x0300}
+
+        Raises:
+            ValueError: 未解決のラベルや不正な式がある、または値が -32768〜65535 に
+                収まらない場合。
         """
         current_byte_offset = 0
+        loc = _format_location(p["line"], p.get("file"))
 
         # p["asm"]の先頭は'DW'なのでスキップ
         i = 1
@@ -180,11 +184,10 @@ class DirectiveHandler:
                 i += 1
                 continue
 
-            address, consumed = self._eval_pass2_operand(
-                p, i, address_map, "DW", 65535, "word"
-            )
-            p["opcode"][current_byte_offset] = address & 0xFF
-            p["opcode"][current_byte_offset + 1] = (address >> 8) & 0xFF
+            value, consumed = self._eval_pass2_operand(p, i, address_map, "DW")
+            self._check_word_range(value, "DW value", loc)
+            p["opcode"][current_byte_offset] = value & 0xFF
+            p["opcode"][current_byte_offset + 1] = (value >> 8) & 0xFF
 
             current_byte_offset += 2
             i += consumed
@@ -201,7 +204,7 @@ class DirectiveHandler:
 
         Raises:
             ValueError: オペランドが無い、count や fill にラベルを書いた、count が
-                負、または fill が 0〜255 に収まらない場合。
+                負、fill が -128〜255 に収まらない、または 0xFFFF を超えて置く場合。
         """
         loc = _format_location(item["line"], item.get("file"))
         operands = self._split_operands(item["asm"][1:])
@@ -223,12 +226,11 @@ class DirectiveHandler:
             fill = self._eval_pass1_operand(
                 item, operands[1], f"Invalid fill expression for DS on {loc}"
             )
-            if fill is None or not (0 <= fill <= 255):
-                raise ValueError(
-                    f"DS fill value out of byte range (0-255) on {loc}: {fill}"
-                )
+            self._check_byte_range(fill, "DS fill value", loc)
 
-        return [fill] * count
+        # `ds 0x7FFFFFFF` のような打ち間違いで、大きなリストを作る前に止める。
+        _check_fits_in_64k(item, count)
+        return [fill & 0xFF] * count
 
     def process_align_pass1(self, item):
         """ALIGN 疑似命令のオペランドを解析します (Pass 1)。
@@ -251,7 +253,8 @@ class DirectiveHandler:
             list: 詰めるバイト数分の 0x00 リスト（fill 指定時はその値）。
 
         Raises:
-            ValueError: 境界が 2 の冪でない、正でない、fill が範囲外の場合。
+            ValueError: 境界が 2 の冪でない、正でない、fill が範囲外、または
+                0xFFFF を超えて置く場合。
         """
         loc = _format_location(item["line"], item.get("file"))
         operands = self._split_operands(item["asm"][1:])
@@ -278,16 +281,15 @@ class DirectiveHandler:
             fill = self._eval_pass1_operand(
                 item, operands[1], f"Invalid fill expression for ALIGN on {loc}"
             )
-            if fill is None or not (0 <= fill <= 255):
-                raise ValueError(
-                    f"ALIGN fill value out of byte range (0-255) on {loc}: {fill}"
-                )
+            self._check_byte_range(fill, "ALIGN fill value", loc)
 
         # 外側の % は「既に境界上」を 0 に畳むためのもの。
         # これが無いと境界ちょうどのときに boundary バイト分を余計に詰める。
         address = _current_address(item)
         padding = (boundary - address % boundary) % boundary
-        return [fill] * padding
+        # DS と同じく、大きなリストを作る前に止める。
+        _check_fits_in_64k(item, padding)
+        return [fill & 0xFF] * padding
 
     def _reject_label_operand(self, tokens, kind, what, loc):
         """Pass 1 で値が確定していなければならないオペランドを検査します。
@@ -350,25 +352,63 @@ class DirectiveHandler:
         except ValueError as e:
             raise ValueError(error_message) from e
 
-    def _eval_pass2_operand(self, p, index, address_map, kind, high, unit):
-        """Pass 2 でオペランド 1 個を評価し、範囲検査して返します。
+    def _check_byte_range(self, value, what, loc):
+        """値が 1 バイトに収まるかを検査します。
 
-        DB / DW の Pass 2 は「式評価 → 未解決チェック → 範囲チェック」が共通です。
-        違うのは許容範囲とメッセージ中の語だけなので、ここに集約します。
+        符号付き（-128〜127）と符号なし（0〜255）のどちらの書き方も通します。
+        命令の 1 バイトのオペランド（`ld a, -1` など）と同じ範囲です。
+
+        Args:
+            value (int): 検査する値。
+            what (str): エラーメッセージ中の呼び名（"DB value" / "DS fill value" など）。
+            loc (str): エラーメッセージ用の位置情報。
+
+        Raises:
+            ValueError: 範囲外の場合。
+                例: "DB value out of byte range (-128 to 255) on line 3: 256"
+        """
+        if not (-128 <= value <= 255):
+            raise ValueError(
+                f"{what} out of byte range (-128 to 255) on {loc}: {value}"
+            )
+
+    def _check_word_range(self, value, what, loc):
+        """値が 2 バイトに収まるかを検査します。
+
+        `_check_byte_range()` の 2 バイト版で、命令の 2 バイトのオペランド
+        （`ld hl, -1` など）と同じ範囲です。
+
+        Args:
+            value (int): 検査する値。
+            what (str): エラーメッセージ中の呼び名（"DW value"）。
+            loc (str): エラーメッセージ用の位置情報。
+
+        Raises:
+            ValueError: 範囲外の場合。
+                例: "DW value out of word range (-32768 to 65535) on line 3: 65536"
+        """
+        if not (-32768 <= value <= 65535):
+            raise ValueError(
+                f"{what} out of word range (-32768 to 65535) on {loc}: {value}"
+            )
+
+    def _eval_pass2_operand(self, p, index, address_map, kind):
+        """Pass 2 でオペランド 1 個を評価して返します。
+
+        DB / DW の Pass 2 は「式評価 → 未解決チェック」が共通なので、ここに集約します。
+        値の範囲は、呼び出し側が `_check_byte_range()` / `_check_word_range()` で調べます。
 
         Args:
             p (dict): 対象のアセンブル行。
             index (int): 評価を開始するトークンインデックス。
             address_map (dict): ラベルとアドレスの対応辞書。
             kind (str): メッセージ中の疑似命令名（"DB" / "DW"）。
-            high (int): 許容する上限値（下限は 0）。
-            unit (str): メッセージ中の単位名（"byte" / "word"）。
 
         Returns:
             tuple[int, int]: (評価結果, 消費したトークン数)。
 
         Raises:
-            ValueError: 未解決のラベル・不正な式、または範囲外の場合。
+            ValueError: 未解決のラベル、または不正な式の場合。
         """
         loc = _format_location(p["line"], p.get("file"))
         value, consumed = self.asm.encoder.evaluate_expression(
@@ -383,11 +423,6 @@ class DirectiveHandler:
         if value is None:
             raise ValueError(
                 f"Undefined label or invalid expression in {kind} on {loc}: {p['asm'][index]}"
-            )
-
-        if not (0 <= value <= high):
-            raise ValueError(
-                f"{kind} value out of {unit} range (0-{high}) on {loc}: {value}"
             )
 
         return value, consumed
@@ -430,8 +465,9 @@ class DirectiveHandler:
             list: リトルエンディアンのバイトリスト（2バイト）。
 
         Raises:
-            ValueError: 文字列が 1〜2 文字でない（空の `''` を含む）、数値が
-                0〜65535 に収まらない、または文字列でも数値でもない場合。
+            ValueError: 文字列が 1〜2 文字でない（空の `''` を含む）、2 文字の
+                どちらかが 1 バイトに収まらない、数値が -32768〜65535 に
+                収まらない、または文字列でも数値でもない場合。
         """
         loc = _format_location(line_num, file_name)
         if isinstance(value, str):
@@ -440,16 +476,15 @@ class DirectiveHandler:
                 raise ValueError(
                     f"String literal in DW must be 1 or 2 characters on {loc}: {token}"
                 )
-            val = (
-                ord(value) if len(value) == 1 else (ord(value[0]) << 8) | ord(value[1])
-            )
+            if len(value) == 1:
+                val = ord(value)
+            else:
+                _check_characters_fit_in_a_byte(value, loc)
+                val = (ord(value[0]) << 8) | ord(value[1])
             return [val & 0xFF, (val >> 8) & 0xFF]
 
         if isinstance(value, int):
-            if not (0 <= value <= 65535):
-                raise ValueError(
-                    f"DW value out of word range (0-65535) on {loc}: {value}"
-                )
+            self._check_word_range(value, "DW value", loc)
             return [value & 0xFF, (value >> 8) & 0xFF]
 
         raise ValueError(f"Unsupported literal type for DW on {loc}: {token}")

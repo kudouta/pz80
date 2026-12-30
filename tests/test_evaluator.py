@@ -132,14 +132,30 @@ def test_pass1_evaluation_with_defined_label(reserved):
     )
 
 
-def test_pass1_evaluation_with_expression(reserved):
-    defined_labels = {"MY_LABEL"}
-    assert (
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ["MY_LABEL", "+", "5"],
+        ["MY_LABEL", "-", "0x1F0"],
+        ["0x40", "/", "MY_LABEL"],
+        ["0x40", "%", "MY_LABEL"],
+        ["1", "<<", "MY_LABEL", "-", "1"],
+    ],
+)
+def test_pass1_expression_with_label_is_a_placeholder(reserved, tokens):
+    """ラベルを含む式は、Pass 1 では計算せずに仮の 0 を返す。"""
+    assert evaluate_expression(tokens, reserved, defined_labels_pass1={"MY_LABEL"}) == 0
+
+
+def test_pass1_expression_with_label_still_checks_syntax_and_symbols(reserved):
+    """値は計算しなくても、文法と未定義シンボルは Pass 1 で調べる。"""
+    labels = {"MY_LABEL"}
+    with pytest.raises(ValueError, match="Undefined symbol 'OTHER'"):
         evaluate_expression(
-            ["MY_LABEL", "+", "5"], reserved, defined_labels_pass1=defined_labels
+            ["MY_LABEL", "+", "OTHER"], reserved, defined_labels_pass1=labels
         )
-        == 5
-    )
+    with pytest.raises(ValueError, match="Unexpected end of expression"):
+        evaluate_expression(["MY_LABEL", "+"], reserved, defined_labels_pass1=labels)
 
 
 def test_pass2_evaluation_with_defined_label(reserved):
@@ -163,6 +179,19 @@ def test_pass2_evaluation_with_expression(reserved):
 def test_error_division_by_zero(reserved):
     with pytest.raises(ValueError, match="Division by zero"):
         evaluate_expression(["10", "/", "0"], reserved)
+
+
+def test_error_modulo_by_zero(reserved):
+    """`%` の右辺が 0 のときも、`/` と同じエラーになる。"""
+    with pytest.raises(ValueError, match="Division by zero in expression on line"):
+        evaluate_expression(["10", "%", "0"], reserved)
+
+
+@pytest.mark.parametrize("op", ["<<", ">>"])
+def test_error_negative_shift(reserved, op):
+    """シフトの右辺が負のときは、行番号付きのエラーになる。"""
+    with pytest.raises(ValueError, match="Negative shift count in expression on line"):
+        evaluate_expression(["1", op, "-", "1"], reserved)
 
 
 def test_error_mismatched_parentheses(reserved):

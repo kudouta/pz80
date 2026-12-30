@@ -30,6 +30,7 @@ class SymbolTable:
         """空の表を作ります。"""
         self._entries = []  # 定義順のエントリ
         self._by_key = {}  # 参照キー -> エントリ
+        self._upper_labels = set()  # 大文字にしたラベル名（EQU との重なりの判定用）
 
     @staticmethod
     def key_of(name, kind):
@@ -60,6 +61,7 @@ class SymbolTable:
             name (str): ラベル名（ソースに書かれたまま保持する）。
         """
         self._add("label", name, 0)
+        self._upper_labels.add(name.upper())
 
     def _add(self, kind, key, value):
         """エントリを追加します。
@@ -95,6 +97,42 @@ class SymbolTable:
         """
         return name in self._by_key
 
+    def is_duplicate(self, name, kind):
+        """新しく定義する名前が、定義済みのシンボルと重なるか返します。
+
+        ラベルどうしは、綴りが同じときだけ重なります。`EQU` は大文字・小文字を
+        区別しないので、`EQU` が絡むときは大文字にして比べます。
+
+            Start: nop   /  START: nop      別のラベル
+            Speed: nop   /  SPEED: equ 5    重なる（定義の順番が逆でも同じ）
+
+        Args:
+            name (str): ソースに書かれたシンボル名。
+            kind (str): "equ" または "label"。
+
+        Returns:
+            bool: 重なるなら True。
+        """
+        if self.equ_value(name) is not None:
+            return True
+        if kind == "equ":
+            return name.upper() in self._upper_labels
+        return self.is_label(name)
+
+    def equ_value(self, name):
+        """`EQU` 定数の値を返します（大文字・小文字は区別しない）。
+
+        Args:
+            name (str): 調べる名前。
+
+        Returns:
+            int | None: `EQU` の値。`EQU` として定義されていなければ None。
+        """
+        entry = self._by_key.get(self.key_of(name, "equ"))
+        if entry is None or entry["type"] != "equ":
+            return None
+        return entry["value"]
+
     def is_label(self, name):
         """名前がラベルとして定義済みか返します。
 
@@ -111,14 +149,6 @@ class SymbolTable:
         """
         entry = self._by_key.get(name)
         return entry is not None and entry["type"] == "label"
-
-    def equ_items(self):
-        """`EQU` 定数を `(キー, 値)` の並びで返します。
-
-        Returns:
-            list[tuple[str, int]]: 定義順の `(大文字キー, 値)`。
-        """
-        return [(e["symbol"], e["value"]) for e in self._entries if e["type"] == "equ"]
 
     def addresses(self):
         """ラベル名から確定アドレスを引く辞書を返します。

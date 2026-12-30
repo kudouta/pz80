@@ -217,7 +217,7 @@ ADDR  OPCODE       KIND      SOURCE
 8004  C3 00 80                       JP START
 ```
 
-`kind` を持つ行はバイトを生みません。**`"skipped"` は条件アセンブルで捨てられた行**で、`equ` / `org` / `if` / `else` / `endif`（疑似命令として消費された行）と区別できます。`-D` で条件を切り替えるとき、どちらの枝が使われたかを確かめられます。
+`kind` を持つ行はバイトを生みません。**`"skipped"` は条件アセンブルで捨てられた行**で、`equ` / `org` / `if` / `elseif` / `else` / `endif`（疑似命令として消費された行）と区別できます。`-D` で条件を切り替えるとき、どちらの枝が使われたかを確かめられます。
 
 ## 逆アセンブル
 
@@ -482,7 +482,7 @@ write_chunks([
 
 * `labelmap` と `label2address` は同じシンボル表の別の見せ方で、食い違うことはありません。
 * **`equ` は大文字・小文字を区別しません。** `symbol` は大文字にそろえて登録されます（`Val: EQU 5` は `VAL` になり、`LD A,val` からも参照できる）。
-* **`label` は大文字・小文字を区別します。** `symbol` は書いたままで、`Start` と `START` は別のラベルです。
+* **`label` は大文字・小文字を区別します。** `symbol` は書いたままで、`Start` と `START` は別のラベルです。ただし、`equ` と大文字・小文字だけが違う名前はエラーになります。
 
 > `Asm` にはこのほか `symbols` / `cpu` / `encoder` / `preprocessor` / `directive_handler` という属性もありますが、内部の都合で持っているだけで API ではありません。予告なく変わります。
 
@@ -496,7 +496,7 @@ write_chunks([
 | ラベル定義行 | `"label"` を持つ | `line`, `file`, `label`, `base`, `offset` |
 | 消費された行 | `"kind"` を持つ | `line`, `file`, `asm`, `kind` |
 
-* `kind` は `"equ"` / `"org"` / `"if"` / `"else"` / `"endif"` / `"skipped"` のどれかです。`"skipped"` は条件アセンブルで捨てられた行です。
+* `kind` は `"equ"` / `"org"` / `"if"` / `"elseif"` / `"else"` / `"endif"` / `"skipped"` のどれかです。`"skipped"` は条件アセンブルで捨てられた行です。`END` の行と、それより後ろの行は、戻り値に入りません。
 * 各行のアドレスは `base + offset` です。消費された行はアドレスを持たないので、アドレスを求めるときは `"opcode"` か `"label"` を持つ行だけを使ってください。
 * バイト列が欲しいだけなら、`assemble()` か `to_bytes()` を使ってください。
 

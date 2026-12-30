@@ -836,6 +836,320 @@ def test_end_at_start(assembler):
     assert opcodes == []
 
 
+@pytest.mark.parametrize(
+    "src",
+    [
+        ["jp AFTER\n", "end\n", "AFTER: nop\n"],
+        ["ld a, AFTER\n", "end\n", "AFTER: equ 5\n"],
+    ],
+)
+def test_symbol_defined_after_end_is_undefined(assembler, src):
+    """END より後ろのラベルと EQU は、無かったものとして扱う。
+
+    以前は前処理が END の後ろも読んでいたので、ラベルの参照が黙って
+    アドレス 0 になり、EQU は効いていた。
+    """
+    with pytest.raises(ValueError, match="Undefined symbol 'AFTER'"):
+        assembler.assemble_lines(src)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        ["FIRST: nop\n"],  # 重複したラベル
+        ["endif\n"],  # 対応する IF の無い ENDIF
+        ["if 1\n"],  # 閉じていない IF
+        ["org XYZ\n"],  # 読めない ORG
+    ],
+)
+def test_errors_after_end_are_ignored(assembler, after):
+    """END より後ろの行は、誤りがあってもエラーにしない。"""
+    result = assembler.assemble_lines(["FIRST: nop\n", "end\n", *after])
+    assert _opcodes(result) == [0x00]
+
+
+def test_end_inside_if_needs_no_endif(assembler):
+    """IF の中の END で止まったときは、IF が閉じていなくてもエラーにしない。"""
+    result = assembler.assemble_lines(["if 1\n", "nop\n", "end\n", "endif\n"])
+    assert _opcodes(result) == [0x00]
+
+
+def test_end_in_inactive_block_does_not_stop(assembler):
+    """条件が偽のブロックにある END では止まらない。"""
+    result = assembler.assemble_lines(["if 0\n", "end\n", "endif\n", "halt\n"])
+    assert _opcodes(result) == [0x76]
+
+
+def test_label_on_the_end_line_is_defined(assembler):
+    """END と同じ行のラベルは定義される。後ろの行は読まない。"""
+    result = assembler.assemble_lines(
+        ["org 0x0100\n", "jp LAST\n", "LAST: end\n", "nop\n"]
+    )
+    assert _opcodes(result) == [0xC3, 0x03, 0x01]  # jp 0x0103
+
+
+def test_end_stops_the_following_chunks(assembler):
+    """END の後ろのチャンクも、無かったものとして扱う。"""
+    chunks = [("a.asm", ["jp AFTER\n", "end\n"]), ("b.asm", ["AFTER: nop\n"])]
+    with pytest.raises(ValueError, match="Undefined symbol 'AFTER'"):
+        assembler.assemble_chunks(chunks)
+
+
+def test_rows_after_end_are_not_in_the_result(assembler):
+    """END より後ろの EQU / ORG の行は、戻り値に入らない。"""
+    result = assembler.assemble_lines(
+        ["VAL: equ 1\n", "nop\n", "end\n", "VAL2: equ 2\n", "org 5\n"]
+    )
+    assert [item["line"] for item in result] == [1, 2]
+
+
+# --- ラベルを含む式の値 ---
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("ld a, HERE - 0x1F0", [0x3E, 0x10]),
+        ("ld a, (ix + HERE - 0x1F0)", [0xDD, 0x7E, 0x10]),
+        ("ld (ix + HERE - 0x1FF), HERE - 0x1F0", [0xDD, 0x36, 0x01, 0x10]),
+        ("ld a, 0x400 / HERE", [0x3E, 0x02]),
+        ("ld a, 0x210 % HERE", [0x3E, 0x10]),
+        ("ld a, 1 << HERE - 0x1FE", [0x3E, 0x04]),
+        ("ld hl, 0x400 / HERE", [0x21, 0x02, 0x00]),
+        ("db HERE - 0x1F0", [0x10]),
+        ("db 0x400 / HERE", [0x02]),
+        ("dw 0x210 % HERE", [0x10, 0x00]),
+    ],
+)
+def test_expression_with_label_uses_the_real_address(assembler, line, expected):
+    """ラベルを含む式は、アドレスが決まってから値を調べる。
+
+    以前は Pass 1 がラベルを仮の 0 として計算し、その値で範囲とゼロ除算を
+    調べていたので、正しい式がエラーになっていた。
+    """
+    result = assembler.assemble_lines(["org 0x0200\n", f"HERE: {line}\n"])
+    assert _opcodes(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("ld a, HERE", "Byte value 512 out of range"),
+        ("db HERE", "DB value out of byte range"),
+        ("ld a, 1 / (HERE - 0x200)", "Division by zero in expression"),
+        ("ld a, 1 % (HERE - 0x200)", "Division by zero in expression"),
+        ("ld a, HERE + 1 / 0", "Division by zero in expression"),
+        ("ld a, 1 << HERE - 0x201", "Negative shift count in expression"),
+    ],
+)
+def test_expression_with_label_is_checked_in_pass2(assembler, line, message):
+    """ラベルを含む式が本当に誤りなら、ファイル名と行番号付きのエラーになる。"""
+    lines = ["org 0x0200\n", f"HERE: {line}\n"]
+    with pytest.raises(ValueError, match=f"{message}.* on line 2 in main.asm"):
+        assembler.assemble_lines(lines, file="main.asm")
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("ld a, 5 / 0", "Division by zero in expression on line 1"),
+        ("ld a, 5 % 0", "Division by zero in expression on line 1"),
+        ("ld a, 1 << -1", "Negative shift count in expression on line 1"),
+        ("ld a, 5 +", "Unexpected end of expression on line 1"),
+        ("ld a, 'ABC'", "must be 1 or 2 characters on line 1"),
+        ("db 5 % 0", "Invalid operand for DB on line 1"),
+        ("dw 5 % 0", "Division by zero in expression on line 1"),
+        ("dw 1 << -1", "Negative shift count in expression on line 1"),
+        ("ds 5 % 0", "Invalid count expression for DS on line 1"),
+        ("VAL: equ 5 % 0", "Invalid expression for EQU on line 1"),
+        ("if 5 % 0", "Invalid IF condition on line 1"),
+    ],
+)
+def test_expression_error_tells_the_reason_and_the_line(assembler, line, message):
+    """式の誤りは、理由と行番号の付いたエラーになる。
+
+    以前は `ld a, 5 / 0` が「`/` が未定義」になり、`%` のゼロ除算には行番号が
+    無かった。
+    """
+    with pytest.raises(ValueError, match=message):
+        assembler.assemble_lines([line + "\n"])
+
+
+# --- EQU とラベルの綴りの重なり ---
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        ["Speed: nop\n", "SPEED: equ 5\n", "jp Speed\n"],
+        ["SPEED: equ 5\n", "Speed: nop\n", "jp Speed\n"],
+        ["speed: equ 5\n", "Speed: nop\n", "jp Speed\n"],
+    ],
+)
+def test_label_and_equ_differing_only_in_case_is_error(assembler, src):
+    """大文字・小文字だけが違う EQU とラベルは、定義の順番によらず重複にする。
+
+    EQU は大文字・小文字を区別しないので、どちらを指すかを決められない。以前は
+    `jp Speed` が黙って JP 0x0005 になっていた。
+    """
+    with pytest.raises(ValueError, match="Duplicate label definition .* on line 2"):
+        assembler.assemble_lines(src)
+
+
+def test_define_and_label_differing_only_in_case_is_error(tmp_path, assembler):
+    """`-D` で渡した名前とラベルが、大文字・小文字だけ違うときも重複にする。"""
+    source = tmp_path / "main.asm"
+    source.write_text("Debug: nop\n jp Debug\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate label definition 'Debug'"):
+        assembler.exec(str(source), defines={"DEBUG": 1})
+
+
+def test_labels_differing_only_in_case_are_distinct(assembler):
+    """ラベルどうしは、大文字・小文字が違えば別のラベルになる。"""
+    result = assembler.assemble_lines(
+        ["Start: nop\n", "START: jp Start\n", "jp START\n"]
+    )
+    assert _opcodes(result) == [0x00, 0xC3, 0x00, 0x00, 0xC3, 0x01, 0x00]
+
+
+# --- 64KB の終わり ---
+
+
+@pytest.mark.parametrize("address", ["0x10000", "65536", "0x12345"])
+def test_org_beyond_64k_is_an_error(assembler, address):
+    """0xFFFF を超える ORG は、後ろに命令が無くてもエラーになる。"""
+    with pytest.raises(ValueError, match="ORG address out of range .* on line 2"):
+        assembler.assemble_lines(["nop\n", f"org {address}\n"])
+
+
+@pytest.mark.parametrize(
+    ("line", "size"),
+    [
+        ("ld a, 1", 2),
+        ("db 1, 2", 2),
+        ("dw 1", 2),
+        ("ds 2", 2),
+        ("ds 0x7FFFFFFFFFFFFFFF", 0x7FFFFFFFFFFFFFFF),  # バイト列を作る前に止まる
+        ("align 0x20000", 0x10001),
+    ],
+)
+def test_bytes_beyond_64k_are_an_error(assembler, line, size):
+    """0xFFFF を超えてバイトを置く行は、エラーになる。"""
+    message = f"Output goes past 0xFFFF on line 2: {size} bytes at 0xFFFF"
+    with pytest.raises(ValueError, match=message):
+        assembler.assemble_lines(["org 0xFFFF\n", f"{line}\n"])
+
+
+def test_bytes_after_the_last_address_are_an_error(assembler):
+    """0xFFFF まで埋めた後に続く行も、エラーになる。"""
+    message = "Output goes past 0xFFFF on line 3: 1 bytes at 0x10000"
+    with pytest.raises(ValueError, match=message):
+        assembler.assemble_lines(["org 0xFFFF\n", "nop\n", "halt\n"])
+
+
+@pytest.mark.parametrize("line", ["halt", "db 0x76", "ds 1, 0x76"])
+def test_last_byte_of_64k_can_be_used(assembler, line):
+    """0xFFFF ちょうどで終わる行は書ける。"""
+    result = assembler.assemble_lines(["org 0xFFFF\n", f"{line}\n"])
+    assert _opcodes(result) == [0x76]
+
+
+def test_label_at_the_end_of_64k_can_be_used(assembler):
+    """64KB の終わりに置いたラベル（0x10000）で、大きさを計算できる。
+
+    バイトを出さない行（`ds 0` や、境界上の `align`）も、そこに書ける。
+    """
+    lines = ["org 0xFFF8\n", "TBL: ds 8, 0x76\n", "TBL_END:\n", "ds 0\n", "align 16\n"]
+    result = assembler.assemble_lines([*lines, "org 0\n", "db TBL_END - TBL\n"])
+    assert _opcodes(result) == [*([0x76] * 8), 8]
+
+
+# --- 1 バイトに収まらない文字 ---
+
+
+@pytest.mark.parametrize(
+    "line", ['db "漢"', 'db "A漢B"', "db 'Aあ'", "dw 'Aあ'", "dw 'あA'", "ld hl, 'Aあ'"]
+)
+def test_character_that_does_not_fit_in_a_byte_is_an_error(assembler, line):
+    """1 文字を 1 バイトに置く所に 0xFF を超える文字を書くと、エラーになる。
+
+    以前の `db` は行番号の無いエラーになり、2 文字のリテラルは、隣の文字と
+    混ざった値を黙って出していた。
+    """
+    message = "Character '[漢あ]' does not fit in a byte on line 1 in main.asm"
+    with pytest.raises(ValueError, match=message):
+        assembler.assemble_lines([f"{line}\n"], file="main.asm")
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ('db "Aé"', [0x41, 0xE9]),
+        ("dw 'Aé'", [0xE9, 0x41]),
+        ("dw 'あ'", [0x42, 0x30]),  # 1 文字の dw は、文字コードを 2 バイトで出す
+    ],
+)
+def test_characters_that_fit_are_accepted(assembler, line, expected):
+    """0xFF までの文字と、2 バイトに収まる 1 文字の DW は書ける。"""
+    assert _opcodes(assembler.assemble_lines([f"{line}\n"])) == expected
+
+
+# --- 疑似命令の負数 ---
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("db -1", [0xFF]),
+        ("db -128", [0x80]),
+        ("db 255", [0xFF]),
+        ("db 1 - 2, 3, -3", [0xFF, 0x03, 0xFD]),
+        ("db HERE - 0x101", [0xFF]),  # 値は Pass 2 で決まる
+        ("dw -1", [0xFF, 0xFF]),
+        ("dw -2, 0x1234", [0xFE, 0xFF, 0x34, 0x12]),
+        ("dw -32768", [0x00, 0x80]),
+        ("dw 65535", [0xFF, 0xFF]),
+        ("dw HERE - 0x102", [0xFE, 0xFF]),
+        ("ds 3, -1", [0xFF, 0xFF, 0xFF]),
+        ("ds 1, -128", [0x80]),
+    ],
+)
+def test_directives_accept_negative_values(assembler, line, expected):
+    """疑似命令の値は、命令のオペランドと同じように負数でも書ける（2 の補数になる）。"""
+    result = assembler.assemble_lines(["org 0x0100\n", f"HERE: {line}\n"])
+    assert _opcodes(result) == expected
+
+
+def test_align_accepts_negative_fill(assembler):
+    """ALIGN の埋める値も負数で書ける。"""
+    result = assembler.assemble_lines(["org 0x0101\n", "align 4, -2\n"])
+    assert _opcodes(result) == [0xFE, 0xFE, 0xFE]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("db -129", r"DB value out of byte range \(-128 to 255\)"),
+        ("db 256", r"DB value out of byte range \(-128 to 255\)"),
+        ("db HERE - 0x200", r"DB value out of byte range \(-128 to 255\)"),
+        ("dw -32769", r"DW value out of word range \(-32768 to 65535\)"),
+        ("dw 65536", r"DW value out of word range \(-32768 to 65535\)"),
+        ("ds 2, -129", r"DS fill value out of byte range \(-128 to 255\)"),
+        ("align 4, -129", r"ALIGN fill value out of byte range \(-128 to 255\)"),
+    ],
+)
+def test_directive_range_errors_show_the_accepted_range(assembler, line, message):
+    """範囲外の値のエラーは、書ける範囲を示す。"""
+    with pytest.raises(ValueError, match=f"{message} on line 2"):
+        assembler.assemble_lines(["org 0x0100\n", f"HERE: {line}\n"])
+
+
+def test_ds_count_cannot_be_negative(assembler):
+    """DS のバイト数は、値と違って負数にできない。"""
+    with pytest.raises(ValueError, match="DS count must be a non-negative integer"):
+        assembler.assemble_lines(["ds -1\n"])
+
+
 # --- DS directive tests ---
 
 
@@ -1117,6 +1431,10 @@ def test_skipped_org_does_not_restart(assembler):
         (["LOOP", ":"], "label"),
         (["LOOP", ":", "nop"], "label+opcode"),
         (["nop"], "instruction"),
+        (["end"], "end"),
+        (["LAST", ":", "end"], "label+end"),
+        # `end:` もラベル定義の形なので、予約語チェックで弾かせる。
+        (["end", ":"], "label"),
         (["ld", "a", ",", "0x10"], "instruction"),
         # `org:` はラベル定義の形なので ORG 疑似命令として扱わない。
         # ラベルとして扱い、予約語チェックで弾かせる。

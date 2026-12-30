@@ -2,6 +2,7 @@
 
 
 from pz80 import _directives, _encoder, _preprocess, _tokenizer, z80
+from pz80._util import check_fits_in_64k as _check_fits_in_64k
 from pz80._util import format_location as _format_location
 
 
@@ -126,8 +127,6 @@ class Asm:
         out = []
         i = 0
         for pos, row in consumed:
-            # END 疑似命令で asm が切り詰められている場合は末尾までで止める
-            pos = min(pos, len(asm))
             out.extend(asm[i:pos])
             out.append(row)
             i = pos
@@ -297,6 +296,9 @@ class Asm:
                 "opcode": [int, ...]  生成されたオペコードバイト列
                 "fixups": [{"offset": int, "size": int, "type": str, "src": dict}, ...]
                           Pass 2でアドレス解決が必要なバイト位置の情報
+
+        Raises:
+            ValueError: 符号化できない行がある、または 0xFFFF を超えてバイトを置く場合。
         """
         current_offset = 0
         org_positions = self.preprocessor.org_positions()
@@ -315,12 +317,9 @@ class Asm:
                 # $ が正しく解決できるよう全ディレクティブ/命令の処理前に offset を確定
                 item["offset"] = current_offset
 
-                # END 疑似命令: 以降の行を無視してアセンブル終了
-                if item["asm"][0].lower() == "end":
-                    del asm[asm.index(item) :]
-                    break
-
-                current_offset += self._encode_line(item)
+                size = self._encode_line(item)
+                _check_fits_in_64k(item, size)
+                current_offset += size
 
             # label行
             elif item.get("label") is not None:
@@ -421,6 +420,7 @@ class Asm:
                 address_map,
                 p["line"],
                 current_address=current_address,
+                file_name=p.get("file"),
             )
 
             if address is None:

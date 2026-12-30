@@ -131,10 +131,13 @@ class Encoder:
         Returns:
             list: オペランド情報辞書のリスト。
                   各要素:
-                    "value"(int)    : 評価済み数値 (Pass 1では未定義ラベルは仮値 0)
+                    "value"(int)    : 評価済み数値 (ラベルを含む式は仮値 0)
                     "location"(int) : asm リスト内のトークン開始インデックス
                     "length":(int)  : 消費したトークン数
                     例: [{"value": 16, "location": 3, "length": 1}]  # "0x10" の場合
+
+        Raises:
+            ValueError: 式に誤りがある場合（未定義シンボル、ゼロ除算、文法の誤りなど）。
         """
         asm = asmlist["asm"]
         rs = []
@@ -155,11 +158,15 @@ class Encoder:
                 i += 1
                 continue
 
-            val, consumed = self._try_evaluate(asm, i, asmlist)
-            if consumed == 0:
-                i += 1
-                continue
-
+            # address_map に None を渡すと、Pass 1 の評価になる
+            val, consumed = self.evaluate_expression(
+                asm,
+                i,
+                None,
+                asmlist["line"],
+                current_address=_current_address(asmlist),
+                file_name=asmlist.get("file"),
+            )
             rs.append(
                 {
                     "value": val,
@@ -172,38 +179,6 @@ class Encoder:
             i += consumed
 
         return rs
-
-    def _try_evaluate(self, asm, index, asmlist):
-        """Pass 1 の式評価を試みます。解析できなければ (None, 0) を返します。
-
-        未定義シンボルだけは再送出します。Pass 1 での定義漏れは後段で拾えず、
-        黙って無視すると誤ったオペコードになるためです。
-
-        Args:
-            asm (list): トークンリスト。
-            index (int): 評価を開始するインデックス。
-            asmlist (dict): 対象のアセンブル行（位置情報とベースアドレスに使う）。
-
-        Returns:
-            tuple[int | None, int]: (評価結果, 消費したトークン数)。
-
-        Raises:
-            ValueError: 未定義シンボル（`Undefined symbol`）の場合だけ。
-        """
-        try:
-            return self.evaluate_expression(
-                asm,
-                index,
-                None,  # pass1 用評価 (address_map=None)
-                asmlist["line"],
-                current_address=_current_address(asmlist),
-                file_name=asmlist.get("file"),
-            )
-        except ValueError as e:
-            if "Undefined symbol" in str(e):
-                raise
-            # 式の解析に失敗しても、ここでは無視して進む
-            return None, 0
 
     def _is_expression_start(self, tokens, index):
         """指定されたインデックスのトークンが式の開始点となりうるかを判定します。
@@ -276,7 +251,7 @@ class Encoder:
         Args:
             tokens (list): トークンリスト (例: ["LABEL", "+", "1"])
             start_index (int): 評価を開始するインデックス。
-            address_map (dict or None): ラベルとアドレスの対応辞書 (例: {"LABEL": 0x100})。Noneの場合はPass 1として扱い、ラベルには仮値 0 を返す。
+            address_map (dict or None): ラベルとアドレスの対応辞書 (例: {"LABEL": 0x100})。Noneの場合はPass 1として扱い、ラベルを含む式には仮値 0 を返す。
             line_num (int): エラー報告用の行番号。
             current_address (int or None): $ として解決する現在のアドレス。
             file_name (str or None): エラー報告用のソース識別子。

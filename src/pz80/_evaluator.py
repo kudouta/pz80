@@ -2,6 +2,8 @@
 
 import ast
 
+from pz80._util import check_characters_fit_in_a_byte as _check_characters_fit_in_a_byte
+
 
 class ExpressionEvaluator:
     """
@@ -9,7 +11,8 @@ class ExpressionEvaluator:
     整数の算術、ラベル、演算子の優先順位をサポートします。
 
     優先順位 (低 → 高):
-        |  →  ^  →  &  →  << >>  →  + -  →  * / %  →  単項(- + ~)  →  アトム
+        ||  →  &&  →  |  →  ^  →  &  →  == !=  →  < <= > >=  →  << >>
+        →  + -  →  * / %  →  単項(- + ~ !)  →  アトム
     """
 
     def __init__(
@@ -32,7 +35,7 @@ class ExpressionEvaluator:
             line_num (int): エラー報告に使用する行番号。
             address_map (dict, optional): ラベルとアドレスの対応辞書 (Pass 2用)
                 例: {"LABEL": 0x0100, "SUB": 0x0200}
-                Noneの場合はPass 1として扱い、未定義ラベルには仮値 0 を返す。
+                Noneの場合はPass 1として扱い、ラベルを含む式には仮値 0 を返す。
             defined_labels_pass1 (set, optional): Pass 1で定義済みラベルのセット
                 例: {"LABEL", "SUB"}
             current_address (int, optional): $ の値として使用する現在のアドレス。
@@ -46,6 +49,8 @@ class ExpressionEvaluator:
         self.current_address = current_address
         self.file_name = file_name
         self.idx = 0
+        # Pass 1 で、アドレスのまだ決まっていないラベルに出会ったら True になる。
+        self.has_unresolved_label = False
 
     def _loc(self):
         """エラーメッセージ用の位置情報文字列。
@@ -62,6 +67,12 @@ class ExpressionEvaluator:
     def evaluate(self):
         """トークンリストから式全体を評価します。
 
+        **Pass 1 でラベルを含む式は、文法と未定義シンボルだけを調べて仮の 0 を
+        返します。** ラベルのアドレスがまだ決まっていないので、計算しても正しい値に
+        ならないためです。`LABEL` が 0x0200 のとき、`LABEL - 0x1F0` は 0x10 ですが、
+        ラベルを 0 として計算すると -496 になり、1 バイトに収まらないように見えて
+        しまいます。正しい値の計算と検査は、Pass 2 で評価し直すときに行います。
+
         Returns:
             int or None: 式全体の評価結果。トークンが空の場合はNone。
 
@@ -77,7 +88,28 @@ class ExpressionEvaluator:
             raise ValueError(
                 f"Invalid expression syntax near '{self._peek()}' on {self._loc()}"
             )
-        return value
+        return 0 if self.has_unresolved_label else value
+
+    def _reject_operand(self, reason):
+        """計算できない右辺（0 で割る、負のシフト）に当たったときの扱いを決めます。
+
+        Pass 1 でラベルを含む式なら、右辺は仮の 0 から計算した値かもしれないので、
+        エラーにせず仮の値で続けます。本当に計算できない式は、Pass 2 で評価し直した
+        ときにここでエラーになります。
+
+        Args:
+            reason (str): エラーメッセージの理由の部分。
+                例: "Division by zero in expression"
+
+        Returns:
+            int: 仮の値 0（Pass 1 でラベルを含む式の場合だけ）。
+
+        Raises:
+            ValueError: 上の場合以外。
+        """
+        if self.has_unresolved_label:
+            return 0
+        raise ValueError(f"{reason} on {self._loc()}")
 
     def _peek(self):
         """次のトークンを消費せずに返します。
@@ -214,12 +246,20 @@ class ExpressionEvaluator:
 
         Returns:
             int: `1 << 4` なら 16。
+
+        Raises:
+            ValueError: 右辺が負の場合。
         """
         val = self._parse_add()
         while self._peek() in ("<<", ">>"):
             op = self._advance()
             rhs = self._parse_add()
-            val = val << rhs if op == "<<" else val >> rhs
+            if rhs < 0:
+                val = self._reject_operand("Negative shift count in expression")
+            elif op == "<<":
+                val = val << rhs
+            else:
+                val = val >> rhs
         return val
 
     def _parse_add(self):
@@ -244,7 +284,7 @@ class ExpressionEvaluator:
             int: `7 / 2` なら 3、`7 % 2` なら 1。
 
         Raises:
-            ValueError: `/` の右辺が 0 の場合。
+            ValueError: `/` か `%` の右辺が 0 の場合。
         """
         val = self._parse_unary()
         while self._peek() in ("*", "/", "%"):
@@ -252,9 +292,9 @@ class ExpressionEvaluator:
             rhs = self._parse_unary()
             if op == "*":
                 val = val * rhs
+            elif rhs == 0:
+                val = self._reject_operand("Division by zero in expression")
             elif op == "/":
-                if rhs == 0:
-                    raise ValueError(f"Division by zero in expression on {self._loc()}")
                 val = val // rhs
             else:
                 val = val % rhs
@@ -342,8 +382,9 @@ class ExpressionEvaluator:
         * **Pass 2** (`address_map` あり): マップから実アドレスを引く。
           見つからなければエラー。
         * **Pass 1** (`address_map` が None): アドレスはまだ確定していないため
-          プレースホルダーの 0 を返す。ただし `defined_labels_pass1` が
-          与えられていれば定義済みかどうかだけは検証する。
+          プレースホルダーの 0 を返し、`has_unresolved_label` を立てる。
+          ただし `defined_labels_pass1` が与えられていれば定義済みかどうか
+          だけは検証する。
 
         Args:
             token (str): 解決するシンボル名。
@@ -371,6 +412,7 @@ class ExpressionEvaluator:
             and token not in self.defined_labels_pass1
         ):
             raise ValueError(f"Undefined symbol '{token}' on {self._loc()}")
+        self.has_unresolved_label = True
         return 0
 
     def _parse_char_literal(self, token):
@@ -383,7 +425,8 @@ class ExpressionEvaluator:
             int: 文字コードの数値。2文字の場合は上位バイトに1文字目、下位バイトに2文字目を格納した値。
 
         Raises:
-            ValueError: リテラルとして読めない、または 1〜2 文字でない場合。
+            ValueError: リテラルとして読めない、1〜2 文字でない、または 2 文字の
+                どちらかが 1 バイトに収まらない場合。
         """
         try:
             v = ast.literal_eval(token)
@@ -399,4 +442,7 @@ class ExpressionEvaluator:
                 f"String literal in expression must be 1 or 2 characters on {self._loc()}"
             )
 
-        return ord(v) if len(v) == 1 else (ord(v[0]) << 8) | ord(v[1])
+        if len(v) == 1:
+            return ord(v)
+        _check_characters_fit_in_a_byte(v, self._loc())
+        return (ord(v[0]) << 8) | ord(v[1])

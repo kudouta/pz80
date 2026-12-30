@@ -3,7 +3,7 @@
 """アセンブル前処理（シンボル定義・条件アセンブル・行の構造化）。
 
 `asm.py` の 4 責務のうち「前処理」を担う。トークン化済みの行を受け取り、
-`ORG` / `EQU` / `IF` / `ELSEIF` / `ELSE` / `ENDIF` とラベル定義を解釈して、
+`ORG` / `EQU` / `IF` / `ELSEIF` / `ELSE` / `ENDIF` / `END` とラベル定義を解釈して、
 Pass 1 が扱える構造化リストと labelmap を返す。
 
 `_pass0.py` ではなく `_preprocess.py` としているのは、`_pass0` / `_op0` のような
@@ -76,24 +76,17 @@ class Preprocessor:
         Args:
             asm (list): アセンブルリスト。
                         各要素は {"line": int, "asm": [str, ...]} の形式。
-                        EQUシンボルと一致するトークンを対応する数値文字列に直接置換する。
-
-        Note:
-            `labelmap` の値は int なので、トークン列へ入れる際に `str()` を掛ける。
-            トークンは文字列でなければならず、後段の評価器が 10 進として読み直す。
+                        各行の "asm" を、EQU 定数を値に置き換えたトークン列に差し替える。
         """
-        # EQU総当たり置換。シンボルは大文字正規化済みのため、トークン側も大文字で比較する。
-        for symbol, value in self.symbols.equ_items():
-            for q in asm:
-                if "asm" in q:
-                    for r, tok in enumerate(q["asm"]):
-                        if symbol == tok.upper():
-                            q["asm"][r] = str(value)
+        for row in asm:
+            if "asm" in row:
+                row["asm"] = self._resolve_equ_symbols(row["asm"])
 
     def pass0(self, src):
         """アセンブル事前準備
 
         ラベル・EQU・ORGを検出して labelmap を構築し、構造化されたアセンブルリストを返す。
+        END があればそこで止まり、後ろの行は読まない（シンボルも登録しない）。
 
         Args:
             src (list): _tokenizer.source() が生成したアセンブルリスト。
@@ -127,7 +120,6 @@ class Preprocessor:
         # 以前は -1（アドレス未確定）で初期化していたが、その -1 が
         # そのままアドレスとして使われ、`jp label` が JP 0xFFFF になっていた。
         base = 0
-        defined_symbols = set()
         cond_stack = []
 
         for entry in src:
@@ -155,15 +147,23 @@ class Preprocessor:
                 self._consume(result, entry, "org")
                 continue
 
+            # END から後ろは無かったものとして扱う。ここで返すので、IF が閉じて
+            # いなくてもエラーにしない（ENDIF は END の後ろにあるかもしれない）。
+            if kind == "end":
+                return result
+
             if kind == "instruction":
                 result.append(self._row(entry, base, asm=asm))
                 continue
 
-            # 残るのはラベル定義を伴う行（equ / label / label+opcode）
-            rows = self._define_symbol(kind, entry, base, defined_symbols, loc)
+            # 残るのはラベル定義を伴う行（equ / label / label+opcode / label+end）
+            rows = self._define_symbol(kind, entry, base, loc)
             if not rows:  # EQU は labelmap に登録するだけで出力行を持たない
                 self._consume(result, entry, "equ")
             result += rows
+
+            if kind == "label+end":
+                return result
 
         if cond_stack:
             raise ValueError(f"Unterminated IF (started on {cond_stack[-1]['loc']})")
@@ -244,17 +244,17 @@ class Preprocessor:
             "offset": 0,
         }
 
-    def _define_symbol(self, kind, entry, base, defined_symbols, loc):
+    def _define_symbol(self, kind, entry, base, loc):
         """ラベル定義を伴う行を処理し、出力すべき行を返します。
 
         EQU は labelmap に登録するだけで出力行を持ちません。ラベルは 1 行、
-        ラベル + 命令は 2 行（ラベル行と命令行に分離）を返します。
+        ラベル + 命令は 2 行（ラベル行と命令行に分離）を返します。ラベル + END は
+        ラベルの 1 行だけです。
 
         Args:
-            kind (str): "equ" / "label" / "label+opcode"。
+            kind (str): "equ" / "label" / "label+opcode" / "label+end"。
             entry (dict): 元のアセンブル行。
             base (int): ベースアドレス。
-            defined_symbols (set): 定義済みシンボル集合（この場で追加される）。
             loc (str): エラーメッセージ用の位置情報。
 
         Returns:
@@ -262,15 +262,11 @@ class Preprocessor:
         """
         asm = entry["asm"]
 
-        # EQU シンボルは大文字に正規化して大文字小文字を区別しない。
-        # ニーモニックが case-insensitive なのと同様、EQU定数も統一する。
-        symbol = asm[0].upper() if kind == "equ" else asm[0]
-        self._validate_label(asm[0], symbol, defined_symbols, loc)
-        defined_symbols.add(symbol)
+        self._validate_label(asm[0], "equ" if kind == "equ" else "label", loc)
 
         if kind == "equ":
             value = self._eval_equ(asm, entry["line"], entry.get("file"), loc)
-            self.symbols.define_equ(symbol, value)
+            self.symbols.define_equ(asm[0], value)
             return []
 
         # ラベルのアドレスは Pass 1 まで確定しないので 0 を置く。
@@ -404,8 +400,8 @@ class Preprocessor:
             asm (list): トークンリスト (例: ["LABEL", ":", "ld", "a", ",", "0x10"])
 
         Returns:
-            str: "org" / "equ" / "if" / "elseif" / "else" / "endif" / "label" /
-                "label+opcode" / "instruction" のいずれか。
+            str: "org" / "equ" / "if" / "elseif" / "else" / "endif" / "end" /
+                "label" / "label+opcode" / "label+end" / "instruction" のいずれか。
         """
         len_org = 2
         len_equ = 4
@@ -418,7 +414,7 @@ class Preprocessor:
         if (len(asm) == len_org) and (asm[0].lower() == "org") and not has_colon:
             return "org"
 
-        if not has_colon and asm[0].lower() in ("if", "elseif", "else", "endif"):
+        if not has_colon and asm[0].lower() in ("if", "elseif", "else", "endif", "end"):
             return asm[0].lower()
 
         if not has_colon:
@@ -427,7 +423,10 @@ class Preprocessor:
         if (len(asm) >= len_equ) and (asm[2].lower() == "equ"):
             return "equ"
 
-        return "label" if len(asm) == len_label else "label+opcode"
+        if len(asm) == len_label:
+            return "label"
+
+        return "label+end" if asm[2].lower() == "end" else "label+opcode"
 
     def _parse_org(self, asm, loc):
         """ORG 行のアドレスを解決します。
@@ -440,22 +439,28 @@ class Preprocessor:
             int: 解決したアドレス。
 
         Raises:
-            ValueError: アドレス書式が不正な場合。
+            ValueError: アドレスの書式が不正、または 0xFFFF を超える場合。
         """
         try:
-            return int(asm[1], 0)
+            address = int(asm[1], 0)
         except ValueError as e:
             raise ValueError(
                 f"Invalid address format for ORG on {loc}: {asm[1]}"
             ) from e
 
-    def _validate_label(self, name, symbol, defined_symbols, loc):
+        if address > 0xFFFF:
+            raise ValueError(
+                f"ORG address out of range (0x0000-0xFFFF) on {loc}: {asm[1]}"
+            )
+        return address
+
+    def _validate_label(self, name, kind, loc):
         """ラベル名を検証します。
 
         Args:
             name (str): ソース上のラベル名。
-            symbol (str): 重複判定に使う正規化後のシンボル名。
-            defined_symbols (set): 定義済みシンボルの集合。
+            kind (str): "equ" または "label"。重複の比べ方が種別で違う
+                （`SymbolTable.is_duplicate()`）。
             loc (str): エラーメッセージ用の位置情報。
 
         Raises:
@@ -464,7 +469,7 @@ class Preprocessor:
         if name.lower() in self.cpu.reserved:
             raise ValueError(f"Invalid label '{name}' on {loc}: Reserved word")
 
-        if symbol in defined_symbols:
+        if self.symbols.is_duplicate(name, kind):
             raise ValueError(f"Duplicate label definition '{name}' on {loc}")
 
         if _RE_LABEL_START.search(name) is None:
@@ -518,8 +523,9 @@ class Preprocessor:
         """トークン列の中の定義済み EQU 定数を値に置換します。
 
         ニーモニック同様、シンボルの大文字小文字は区別しません。
-        `_pass0` は EQU を出現順に `labelmap` へ積むため、ここで参照できるのは
-        その行より前に定義された定数だけになります（後方参照）。
+        `pass0()` は EQU を出現順にシンボル表へ積むため、`pass0()` の途中
+        （EQU の右辺と IF の条件）で参照できるのは、その行より前に定義された
+        定数だけになります（後方参照）。
 
         Args:
             tokens (list): 置換対象のトークンリスト。
@@ -528,7 +534,11 @@ class Preprocessor:
             list: 置換後のトークンリスト。
 
         Note:
-            `labelmap` の値は int なので、トークン列へ入れる際に `str()` を掛ける。
+            シンボル表の値は int なので、トークン列へ入れる際に `str()` を掛ける。
+            トークンは文字列でなければならず、後段の評価器が 10 進として読み直す。
         """
-        equ_values = {k: str(v) for k, v in self.symbols.equ_items()}
-        return [equ_values.get(t.upper(), t) for t in tokens]
+        resolved = []
+        for token in tokens:
+            value = self.symbols.equ_value(token)
+            resolved.append(token if value is None else str(value))
+        return resolved
